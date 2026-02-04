@@ -1,0 +1,21 @@
+{
+  "name": "vultisig-agentic-wallet",
+  "version": "0.1.0",
+  "description": "OpenClaw skill for MPC agentic wallet using Vultisig SDK",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "@vultisig/sdk": "^0.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.7",
+    "typescript": "~5.9.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

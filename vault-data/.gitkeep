@@ -1,0 +1,3 @@
+# This directory stores encrypted vault files
+# The .vult files are encrypted but still should not be committed
+# This .gitkeep ensures the directory exists

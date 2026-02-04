@@ -1,0 +1,125 @@
+---
+name: vultisig-wallet
+description: MPC agentic wallet for Solana - agent proposes transactions, human approves on mobile
+license: MIT
+compatibility: openclaw
+metadata:
+  category: finance
+  security: high
+  chain: solana
+  requires_human_approval: true
+---
+
+# Vultisig Agentic Wallet
+
+A secure MPC wallet skill where:
+- **You (the agent)** hold one key shard
+- **The user** holds one key shard on their Vultisig mobile app
+- **Neither party can spend alone** - both signatures required (2-of-2)
+
+## Security Model
+
+⚠️ **CRITICAL**: You can PROPOSE transactions but CANNOT execute without user approval.
+
+- Your vault shard is encrypted with the user's password
+- User reviews every transaction on their mobile before signing
+- Even if you are compromised, funds are safe without mobile approval
+- Private key is NEVER reconstructed - MPC signing keeps shards separate
+
+## Capabilities
+
+### 1. Create Wallet
+Creates a new 2-of-2 secure vault. Returns a QR code payload for user to scan.
+
+**When to use**: User explicitly asks to create/setup a wallet
+
+**Process**:
+1. Ask user for a vault name and encryption password
+2. Call the create-vault script
+3. Display the returned QR payload to user
+4. Wait for user to scan with Vultisig mobile app
+5. Confirm when vault creation is complete
+
+### 2. Initiate Transaction
+Prepares a SOL transfer and generates signing QR for mobile approval.
+
+**When to use**: User asks to send/transfer SOL
+
+**Process**:
+1. Confirm destination address and amount with user
+2. Call the initiate-transaction script
+3. Display the signing QR payload to user
+4. User reviews and approves on mobile
+5. Transaction is broadcast automatically after approval
+
+### 3. Get Wallet Address
+Returns the Solana address of the current vault.
+
+**When to use**: User asks for their wallet/deposit address
+
+### 4. Check Vault Status
+Checks if a vault exists and is accessible.
+
+**When to use**: At conversation start or when user asks about wallet status
+
+## Scripts
+
+Located in `src/` directory:
+
+| Script | Purpose | Returns |
+|--------|---------|---------|
+| `create-vault.ts` | Initialize new 2-of-2 vault | QR payload for mobile |
+| `initiate-tx.ts` | Prepare and sign transaction | QR payload for approval |
+| `get-address.ts` | Get Solana deposit address | Address string |
+| `check-status.ts` | Verify vault accessibility | Status object |
+
+## User Instructions
+
+When helping users, remind them:
+
+1. **Download Vultisig app** first (iOS/Android)
+2. **Vault creation** requires scanning QR with mobile
+3. **Every transaction** needs mobile approval - this is a security feature
+4. **Keep mobile accessible** when wanting to transact
+5. **Backup the encrypted vault file** is recommended
+
+## Error Handling
+
+| Error | Meaning | Action |
+|-------|---------|--------|
+| "No vault found" | User hasn't created wallet yet | Guide through creation |
+| "Password incorrect" | Wrong decryption password | Ask user to re-enter |
+| "Mobile not responding" | User hasn't scanned/approved | Remind to check mobile |
+| "Insufficient balance" | Not enough SOL | Show balance, suggest deposit |
+
+## Example Interactions
+
+**Creating a wallet:**
+```
+User: "Set up a wallet for me"
+Agent: "I'll create a secure MPC wallet. What would you like to name it, 
+       and please provide an encryption password."
+User: "Call it 'Trading Wallet', password is [provided securely]"
+Agent: [Executes create-vault script]
+Agent: "Scan this QR code with your Vultisig mobile app to complete setup:
+       [QR PAYLOAD]
+       Let me know once you've scanned it."
+User: "Done"
+Agent: "Your wallet is ready! Address: 7xKp...3nQm"
+```
+
+**Sending SOL:**
+```
+User: "Send 0.5 SOL to alice.sol"
+Agent: "I'll prepare a transfer of 0.5 SOL to alice.sol. 
+       Please confirm this is correct."
+User: "Yes"
+Agent: [Executes initiate-tx script]
+Agent: "Transaction prepared. Approve on your Vultisig mobile app:
+       [SIGNING QR PAYLOAD]
+       Amount: 0.5 SOL
+       To: alice.sol"
+[User approves on mobile]
+Agent: "✓ Transaction sent! TX: 5xYz...hash
+       View on Solscan: https://solscan.io/tx/5xYz...hash"
+```

@@ -1,0 +1,13 @@
+/**
+ * Vultisig Agentic Wallet
+ * 
+ * OpenClaw skill for MPC wallet management on Solana.
+ * Agent holds one key shard, user holds another on mobile.
+ * 2-of-2 threshold - both must sign for any transaction.
+ */
+
+export { createVault } from './create-vault.js'
+export { initiateTransaction } from './initiate-tx.js'
+export { getAddress } from './get-address.js'
+export { checkStatus } from './check-status.js'
+export { FileStorage } from './storage.js'
