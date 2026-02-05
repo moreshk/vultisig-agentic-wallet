@@ -8,6 +8,9 @@ dist/
 vault-data/*.vult
 vault-data/*.json
 
+# QR code output files
+qr-output/
+
 # Environment
 .env
 .env.local

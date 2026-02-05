@@ -9,10 +9,12 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "@vultisig/sdk": "^0.4.2"
+    "@vultisig/sdk": "^0.4.2",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/node": "^20.12.7",
+    "@types/qrcode": "^1.5.6",
     "typescript": "~5.9.3"
   },
   "engines": {

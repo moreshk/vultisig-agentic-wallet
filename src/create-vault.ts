@@ -1,6 +1,7 @@
 import { Vultisig } from '@vultisig/sdk'
 import type { SecureVault, VaultCreationStep } from '@vultisig/sdk'
 import { FileStorage } from './storage.js'
+import { generateKeygenQR, type QRCodeResult } from './qr-utils.js'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -13,6 +14,8 @@ const VAULT_DATA_DIR = path.join(__dirname, '..', 'vault-data')
 export interface CreateVaultResult {
   success: boolean
   qrPayload?: string        // QR payload for user to scan with mobile
+  qrCode?: QRCodeResult     // Generated QR code in multiple formats
+  displayMessage?: string   // Ready-to-display message with QR and instructions
   vaultId?: string
   address?: string          // Solana address (available after mobile joins)
   error?: string
@@ -42,6 +45,8 @@ export async function createVault(
   
   let sdk: Vultisig
   let qrPayload: string | null = null
+  let qrCodeResult: QRCodeResult | null = null
+  let displayMessage: string | null = null
   
   try {
     onProgress?.('Initializing SDK...')
@@ -68,8 +73,14 @@ export async function createVault(
         onProgress?.(step.message)
       },
       
-      onQRCodeReady: (payload: string) => {
+      onQRCodeReady: async (payload: string) => {
         qrPayload = payload
+        
+        // Generate QR code with display message
+        const qrResult = await generateKeygenQR(payload, name)
+        qrCodeResult = qrResult
+        displayMessage = qrResult.displayMessage
+        
         onProgress?.('QR code ready - waiting for mobile to scan')
       },
       
@@ -86,6 +97,8 @@ export async function createVault(
     return {
       success: true,
       qrPayload: qrPayload || undefined,
+      qrCode: qrCodeResult || undefined,
+      displayMessage: displayMessage || undefined,
       vaultId: result.vaultId,
       address: solanaAddress,
       status: 'Vault created successfully',
@@ -95,6 +108,8 @@ export async function createVault(
     return {
       success: false,
       qrPayload: qrPayload || undefined,
+      qrCode: qrCodeResult || undefined,
+      displayMessage: displayMessage || undefined,
       error: error.message,
       status: `Vault creation failed: ${error.message}`,
     }

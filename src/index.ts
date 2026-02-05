@@ -11,3 +11,14 @@ export { initiateTransaction } from './initiate-tx.js'
 export { getAddress } from './get-address.js'
 export { checkStatus } from './check-status.js'
 export { FileStorage } from './storage.js'
+
+// QR Code utilities for easy display
+export { 
+  generateQRCode,
+  generateKeygenQR,
+  generateSigningQR,
+  cleanupOldQRCodes,
+  getAsciiQR,
+  type QRCodeResult,
+  type QRCodeOptions,
+} from './qr-utils.js'

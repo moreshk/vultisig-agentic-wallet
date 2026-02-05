@@ -68,10 +68,37 @@ Located in `src/` directory:
 
 | Script | Purpose | Returns |
 |--------|---------|---------|
-| `create-vault.ts` | Initialize new 2-of-2 vault | QR payload for mobile |
-| `initiate-tx.ts` | Prepare and sign transaction | QR payload for approval |
+| `create-vault.ts` | Initialize new 2-of-2 vault | QR code + display message |
+| `initiate-tx.ts` | Prepare and sign transaction | QR code + display message |
 | `get-address.ts` | Get Solana deposit address | Address string |
 | `check-status.ts` | Verify vault accessibility | Status object |
+| `qr-utils.ts` | QR code generation utilities | Multiple QR formats |
+
+## QR Code Display
+
+When vault creation or transaction signing returns a result, use the **`displayMessage`** field directly - it contains a ready-to-show markdown message with:
+- The QR code image (as markdown image or data URL)
+- Clear instructions for the user
+- Transaction details (for signing)
+
+**Example response structure:**
+```javascript
+{
+  success: true,
+  displayMessage: "## 🔐 Scan to Create Vault...[full markdown with QR]",
+  qrCode: {
+    dataUrl: "data:image/png;base64,...",  // Embed in HTML
+    ascii: "█▀▀▀▀▀█...",                   // Terminal fallback
+    filePath: "/path/to/qr.png",           // File reference
+    markdown: "![QR Code](data:...)"       // Ready for markdown
+  }
+}
+```
+
+**Display priority:**
+1. Use `displayMessage` if your UI supports markdown
+2. Use `qrCode.dataUrl` for HTML image embedding
+3. Use `qrCode.ascii` for terminal/text-only display
 
 ## User Instructions
 

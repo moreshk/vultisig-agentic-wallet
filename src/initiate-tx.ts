@@ -1,6 +1,7 @@
 import { Vultisig } from '@vultisig/sdk'
 import type { SecureVault } from '@vultisig/sdk'
 import { FileStorage } from './storage.js'
+import { generateSigningQR, type QRCodeResult } from './qr-utils.js'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -13,6 +14,8 @@ const VAULT_DATA_DIR = path.join(__dirname, '..', 'vault-data')
 export interface TransactionResult {
   success: boolean
   qrPayload?: string        // QR payload for user to approve on mobile
+  qrCode?: QRCodeResult     // Generated QR code in multiple formats
+  displayMessage?: string   // Ready-to-display message with QR and tx details
   txHash?: string           // Transaction hash after broadcast
   error?: string
   status: string
@@ -42,6 +45,9 @@ export async function initiateTransaction(
   const storage = new FileStorage(VAULT_DATA_DIR)
   
   let qrPayload: string | null = null
+  let qrCodeResult: QRCodeResult | null = null
+  let displayMessage: string | null = null
+  let senderAddress: string | null = null
   
   try {
     onProgress?.('Initializing SDK...')
@@ -70,7 +76,7 @@ export async function initiateTransaction(
     
     // Prepare transaction
     onProgress?.('Preparing transaction...')
-    const senderAddress = await vault.address('Solana')
+    senderAddress = await vault.address('Solana')
     const amountLamports = BigInt(Math.floor(amountSol * 1e9))
     
     const coin = {
@@ -99,8 +105,19 @@ export async function initiateTransaction(
         messageHashes,
       },
       {
-        onQRCodeReady: (payload: string) => {
+        onQRCodeReady: async (payload: string) => {
           qrPayload = payload
+          
+          // Generate QR code with display message
+          const qrResult = await generateSigningQR(payload, {
+            amount: amountSol.toString(),
+            token: 'SOL',
+            toAddress,
+            fromAddress: senderAddress || undefined,
+          })
+          qrCodeResult = qrResult
+          displayMessage = qrResult.displayMessage
+          
           onProgress?.('QR ready - waiting for mobile approval')
         },
         onDeviceJoined: (deviceId: string, totalJoined: number, required: number) => {
@@ -122,6 +139,8 @@ export async function initiateTransaction(
     return {
       success: true,
       qrPayload: qrPayload || undefined,
+      qrCode: qrCodeResult || undefined,
+      displayMessage: displayMessage || undefined,
       txHash,
       status: `Transaction sent: ${txHash}`,
     }
@@ -130,6 +149,8 @@ export async function initiateTransaction(
     return {
       success: false,
       qrPayload: qrPayload || undefined,
+      qrCode: qrCodeResult || undefined,
+      displayMessage: displayMessage || undefined,
       error: error.message,
       status: `Transaction failed: ${error.message}`,
     }
