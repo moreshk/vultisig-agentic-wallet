@@ -69,10 +69,27 @@ Located in `src/` directory:
 | Script | Purpose | Returns |
 |--------|---------|---------|
 | `create-vault.ts` | Initialize new 2-of-2 vault | QR code + display message |
-| `initiate-tx.ts` | Prepare and sign transaction | QR code + display message |
+| `initiate-tx.ts` | Prepare and sign transaction (with auto-retry) | QR code + display message |
 | `get-address.ts` | Get Solana deposit address | Address string |
 | `check-status.ts` | Verify vault accessibility | Status object |
 | `qr-utils.ts` | QR code generation utilities | Multiple QR formats |
+| `storage.ts` | File-based storage with proper indexing | Storage adapter |
+| `errors.ts` | Typed errors for better handling | Error classes |
+
+### Key Functions
+
+**`sendSolWithRetry()`** - Recommended for transactions:
+```javascript
+const result = await sendSolWithRetry({
+  toAddress: 'abc123...',
+  amountSol: 0.5,
+  password: 'secret',
+  maxRetries: 2,              // Auto-retry on blockhash expiration
+  signingTimeoutMs: 120000,   // 2 minute timeout
+  onProgress: (status) => console.log(status),
+  onRetry: (attempt) => console.log(`Retry ${attempt}`),
+})
+```
 
 ## QR Code Display
 
@@ -112,12 +129,27 @@ When helping users, remind them:
 
 ## Error Handling
 
-| Error | Meaning | Action |
-|-------|---------|--------|
-| "No vault found" | User hasn't created wallet yet | Guide through creation |
-| "Password incorrect" | Wrong decryption password | Ask user to re-enter |
-| "Mobile not responding" | User hasn't scanned/approved | Remind to check mobile |
-| "Insufficient balance" | Not enough SOL | Show balance, suggest deposit |
+| Error Code | Meaning | Action |
+|------------|---------|--------|
+| `NO_VAULT` | User hasn't created wallet yet | Guide through creation |
+| `INVALID_PASSWORD` | Wrong decryption password | Ask user to re-enter |
+| `SIGNING_TIMEOUT` | Mobile approval not received in time | Remind to check mobile |
+| `BLOCKHASH_EXPIRED` | Signing took >60 seconds | Auto-retries, then ask user to try again faster |
+| `INSUFFICIENT_BALANCE` | Not enough SOL | Show balance, suggest deposit |
+
+## Blockhash Expiration
+
+⚠️ **Important**: Solana blockhashes expire after ~90 seconds. If mobile signing takes longer, the transaction will fail.
+
+**Built-in handling:**
+- Transactions auto-retry up to 2 times on blockhash expiration
+- UI shows countdown: "approve within 60 seconds"
+- Clear error messages when retries are exhausted
+
+**Best practices:**
+- Remind users to have their phone ready before initiating
+- Use `sendSolWithRetry()` which handles retries automatically
+- Consider using durable nonces for very slow signing scenarios
 
 ## Example Interactions
 

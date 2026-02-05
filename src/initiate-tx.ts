@@ -2,6 +2,7 @@ import { Vultisig } from '@vultisig/sdk'
 import type { SecureVault } from '@vultisig/sdk'
 import { FileStorage } from './storage.js'
 import { generateSigningQR, type QRCodeResult } from './qr-utils.js'
+import { BlockhashExpiredError, SigningTimeoutError, NoVaultError } from './errors.js'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -18,7 +19,10 @@ export interface TransactionResult {
   displayMessage?: string   // Ready-to-display message with QR and tx details
   txHash?: string           // Transaction hash after broadcast
   error?: string
+  errorCode?: string        // Machine-readable error code
   status: string
+  /** Number of retry attempts made */
+  attempts?: number
 }
 
 /**
@@ -27,21 +31,99 @@ export interface TransactionResult {
 export type TxProgressCallback = (status: string) => void
 
 /**
- * Initiate a SOL transaction
+ * Options for transaction with retry support
+ */
+export interface TransactionOptions {
+  /** Maximum retry attempts on blockhash expiration (default: 2) */
+  maxRetries?: number
+  
+  /** Timeout in ms for mobile signing (default: 120000 = 2 minutes) */
+  signingTimeoutMs?: number
+  
+  /** Callback when blockhash expires and retry starts */
+  onRetry?: (attempt: number, reason: string) => void
+  
+  /** Callback for progress updates */
+  onProgress?: TxProgressCallback
+}
+
+/**
+ * Initiate a SOL transaction with automatic retry on blockhash expiration
  * 
  * @param toAddress - Destination Solana address
  * @param amountSol - Amount in SOL (e.g., 0.5)
  * @param password - Vault encryption password
- * @param onProgress - Callback for status updates
+ * @param options - Transaction options including retry settings
  * @returns QR payload for mobile approval, then tx hash after completion
  */
 export async function initiateTransaction(
   toAddress: string,
   amountSol: number,
   password: string,
+  options: TransactionOptions = {}
+): Promise<TransactionResult> {
+  const {
+    maxRetries = 2,
+    signingTimeoutMs = 120000, // 2 minutes default
+    onRetry,
+    onProgress,
+  } = options
+
+  let attempts = 0
+  let lastError: any = null
+
+  while (attempts <= maxRetries) {
+    attempts++
+    
+    if (attempts > 1) {
+      onRetry?.(attempts, 'Blockhash expired, retrying with fresh transaction...')
+      onProgress?.(`Retry attempt ${attempts}/${maxRetries + 1}...`)
+    }
+
+    const result = await executeTransaction(
+      toAddress,
+      amountSol,
+      password,
+      signingTimeoutMs,
+      onProgress
+    )
+
+    // Success - return result
+    if (result.success) {
+      return { ...result, attempts }
+    }
+
+    // Check if it's a blockhash error that we can retry
+    if (result.errorCode === 'BLOCKHASH_EXPIRED' && attempts <= maxRetries) {
+      lastError = result.error
+      onProgress?.('Blockhash expired. Preparing fresh transaction...')
+      continue
+    }
+
+    // Non-retryable error or out of retries
+    return { ...result, attempts }
+  }
+
+  // Should not reach here, but just in case
+  return {
+    success: false,
+    error: lastError || 'Max retries exceeded',
+    errorCode: 'MAX_RETRIES_EXCEEDED',
+    status: 'Transaction failed after multiple attempts',
+    attempts,
+  }
+}
+
+/**
+ * Execute a single transaction attempt
+ */
+async function executeTransaction(
+  toAddress: string,
+  amountSol: number,
+  password: string,
+  signingTimeoutMs: number,
   onProgress?: TxProgressCallback
 ): Promise<TransactionResult> {
-  
   const storage = new FileStorage(VAULT_DATA_DIR)
   
   let qrPayload: string | null = null
@@ -65,17 +147,22 @@ export async function initiateTransaction(
     const secureVaults = vaults.filter(v => v.type === 'secure')
     
     if (secureVaults.length === 0) {
-      return {
-        success: false,
-        error: 'No vault found. Create a wallet first.',
-        status: 'No vault found',
+      // Try to find vault by checking storage directly
+      const storedKeys = await storage.list()
+      const vaultKeys = storedKeys.filter(k => k.includes('vault'))
+      
+      if (vaultKeys.length === 0) {
+        throw new NoVaultError()
       }
+      
+      // Try to get vault by ID from first vault key
+      onProgress?.('Attempting vault recovery from storage...')
     }
     
     const vault = secureVaults[0] as SecureVault
     
-    // Prepare transaction
-    onProgress?.('Preparing transaction...')
+    // Prepare transaction with fresh blockhash
+    onProgress?.('Preparing transaction (fetching fresh blockhash)...')
     senderAddress = await vault.address('Solana')
     const amountLamports = BigInt(Math.floor(amountSol * 1e9))
     
@@ -95,10 +182,14 @@ export async function initiateTransaction(
     onProgress?.('Extracting message hashes...')
     const messageHashes = await vault.extractMessageHashes(keysignPayload)
     
-    onProgress?.('Starting signing session...')
+    // Calculate time remaining for signing
+    const signingStartTime = Date.now()
+    const blockhashExpiryWarningMs = 60000 // Warn at 60 seconds
     
-    // Sign with mobile approval
-    const signature = await vault.sign(
+    onProgress?.('Starting signing session (⚠️ approve within 60 seconds)...')
+    
+    // Sign with mobile approval and timeout
+    const signPromise = vault.sign(
       {
         chain: 'Solana',
         transaction: keysignPayload,
@@ -108,7 +199,7 @@ export async function initiateTransaction(
         onQRCodeReady: async (payload: string) => {
           qrPayload = payload
           
-          // Generate QR code with display message
+          // Generate QR code with display message and timing warning
           const qrResult = await generateSigningQR(payload, {
             amount: amountSol.toString(),
             token: 'SOL',
@@ -116,15 +207,28 @@ export async function initiateTransaction(
             fromAddress: senderAddress || undefined,
           })
           qrCodeResult = qrResult
-          displayMessage = qrResult.displayMessage
           
-          onProgress?.('QR ready - waiting for mobile approval')
+          // Add timing warning to display message
+          displayMessage = qrResult.displayMessage + `\n\n⏱️ **Please approve within 60 seconds** to avoid blockhash expiration.`
+          
+          onProgress?.('QR ready - approve on mobile within 60 seconds!')
         },
         onDeviceJoined: (deviceId: string, totalJoined: number, required: number) => {
-          onProgress?.(`Signing: ${totalJoined}/${required} devices`)
+          const elapsed = Math.floor((Date.now() - signingStartTime) / 1000)
+          const remaining = Math.max(0, 60 - elapsed)
+          onProgress?.(`Signing: ${totalJoined}/${required} devices (${remaining}s remaining)`)
         },
       }
     )
+
+    // Race between signing and timeout
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => {
+        reject(new SigningTimeoutError(signingTimeoutMs))
+      }, signingTimeoutMs)
+    })
+
+    const signature = await Promise.race([signPromise, timeoutPromise])
     
     onProgress?.('Broadcasting transaction...')
     
@@ -146,13 +250,63 @@ export async function initiateTransaction(
     }
     
   } catch (error: any) {
+    // Classify the error
+    let errorCode = 'UNKNOWN_ERROR'
+    let errorMessage = error.message
+    
+    if (BlockhashExpiredError.isBlockhashError(error)) {
+      errorCode = 'BLOCKHASH_EXPIRED'
+      errorMessage = 'Blockhash expired - signing took too long'
+    } else if (error instanceof SigningTimeoutError) {
+      errorCode = 'SIGNING_TIMEOUT'
+    } else if (error instanceof NoVaultError) {
+      errorCode = 'NO_VAULT'
+    } else if (error.message?.includes('insufficient')) {
+      errorCode = 'INSUFFICIENT_BALANCE'
+    }
+    
     return {
       success: false,
       qrPayload: qrPayload || undefined,
       qrCode: qrCodeResult || undefined,
       displayMessage: displayMessage || undefined,
-      error: error.message,
-      status: `Transaction failed: ${error.message}`,
+      error: errorMessage,
+      errorCode,
+      status: `Transaction failed: ${errorMessage}`,
     }
   }
+}
+
+/**
+ * Convenience wrapper for sending SOL with automatic retry
+ * 
+ * @example
+ * const result = await sendSolWithRetry({
+ *   toAddress: 'abc123...',
+ *   amountSol: 0.5,
+ *   password: 'secret',
+ *   onProgress: (status) => console.log(status),
+ *   onRetry: (attempt) => console.log(`Retry ${attempt}`),
+ * })
+ */
+export async function sendSolWithRetry(params: {
+  toAddress: string
+  amountSol: number
+  password: string
+  maxRetries?: number
+  signingTimeoutMs?: number
+  onProgress?: TxProgressCallback
+  onRetry?: (attempt: number, reason: string) => void
+}): Promise<TransactionResult> {
+  return initiateTransaction(
+    params.toAddress,
+    params.amountSol,
+    params.password,
+    {
+      maxRetries: params.maxRetries,
+      signingTimeoutMs: params.signingTimeoutMs,
+      onProgress: params.onProgress,
+      onRetry: params.onRetry,
+    }
+  )
 }

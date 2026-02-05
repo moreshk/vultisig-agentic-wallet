@@ -7,7 +7,13 @@
  */
 
 export { createVault } from './create-vault.js'
-export { initiateTransaction } from './initiate-tx.js'
+export { 
+  initiateTransaction, 
+  sendSolWithRetry,
+  type TransactionOptions,
+  type TransactionResult,
+  type TxProgressCallback,
+} from './initiate-tx.js'
 export { getAddress } from './get-address.js'
 export { checkStatus } from './check-status.js'
 export { FileStorage } from './storage.js'
@@ -22,3 +28,12 @@ export {
   type QRCodeResult,
   type QRCodeOptions,
 } from './qr-utils.js'
+
+// Error types for better error handling
+export {
+  BlockhashExpiredError,
+  SigningTimeoutError,
+  NoVaultError,
+  InvalidPasswordError,
+  InsufficientBalanceError,
+} from './errors.js'
