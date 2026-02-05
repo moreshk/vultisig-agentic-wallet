@@ -45,6 +45,12 @@ export interface TransactionOptions {
   
   /** Callback for progress updates */
   onProgress?: TxProgressCallback
+
+  /** Called when signing is complete and about to broadcast */
+  onSigningComplete?: () => void | Promise<void>
+  
+  /** Called when each device joins during signing */
+  onDeviceJoined?: (deviceId: string, totalJoined: number, required: number) => void | Promise<void>
 }
 
 /**
@@ -84,8 +90,7 @@ export async function initiateTransaction(
       toAddress,
       amountSol,
       password,
-      signingTimeoutMs,
-      onProgress
+      options
     )
 
     // Success - return result
@@ -121,9 +126,14 @@ async function executeTransaction(
   toAddress: string,
   amountSol: number,
   password: string,
-  signingTimeoutMs: number,
-  onProgress?: TxProgressCallback
+  options: TransactionOptions = {}
 ): Promise<TransactionResult> {
+  const {
+    signingTimeoutMs = 120000,
+    onProgress,
+    onSigningComplete,
+    onDeviceJoined: onDeviceJoinedCallback,
+  } = options
   const storage = new FileStorage(VAULT_DATA_DIR)
   
   let qrPayload: string | null = null
@@ -213,10 +223,18 @@ async function executeTransaction(
           
           onProgress?.('QR ready - approve on mobile within 60 seconds!')
         },
-        onDeviceJoined: (deviceId: string, totalJoined: number, required: number) => {
+        onDeviceJoined: async (deviceId: string, totalJoined: number, required: number) => {
           const elapsed = Math.floor((Date.now() - signingStartTime) / 1000)
           const remaining = Math.max(0, 60 - elapsed)
           onProgress?.(`Signing: ${totalJoined}/${required} devices (${remaining}s remaining)`)
+          
+          // Call the external callback
+          await onDeviceJoinedCallback?.(deviceId, totalJoined, required)
+          
+          // If we hit the required threshold, notify immediately
+          if (totalJoined >= required) {
+            await onSigningComplete?.()
+          }
         },
       }
     )
@@ -229,6 +247,9 @@ async function executeTransaction(
     })
 
     const signature = await Promise.race([signPromise, timeoutPromise])
+    
+    // Call signing complete if not already triggered by onDeviceJoined
+    await onSigningComplete?.()
     
     onProgress?.('Broadcasting transaction...')
     
@@ -287,6 +308,7 @@ async function executeTransaction(
  *   password: 'secret',
  *   onProgress: (status) => console.log(status),
  *   onRetry: (attempt) => console.log(`Retry ${attempt}`),
+ *   onSigningComplete: async () => console.log('Signed! Broadcasting...'),
  * })
  */
 export async function sendSolWithRetry(params: {
@@ -297,6 +319,8 @@ export async function sendSolWithRetry(params: {
   signingTimeoutMs?: number
   onProgress?: TxProgressCallback
   onRetry?: (attempt: number, reason: string) => void
+  onSigningComplete?: () => void | Promise<void>
+  onDeviceJoined?: (deviceId: string, totalJoined: number, required: number) => void | Promise<void>
 }): Promise<TransactionResult> {
   return initiateTransaction(
     params.toAddress,
@@ -307,6 +331,8 @@ export async function sendSolWithRetry(params: {
       signingTimeoutMs: params.signingTimeoutMs,
       onProgress: params.onProgress,
       onRetry: params.onRetry,
+      onSigningComplete: params.onSigningComplete,
+      onDeviceJoined: params.onDeviceJoined,
     }
   )
 }
