@@ -3,6 +3,7 @@ import type { SecureVault } from '@vultisig/sdk'
 import { FileStorage } from './storage.js'
 import { generateSigningQR, type QRCodeResult } from './qr-utils.js'
 import { BlockhashExpiredError, SigningTimeoutError, NoVaultError } from './errors.js'
+import { createWebhookNotifier, generateTxId, type WebhookEvent } from './webhook.js'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -23,6 +24,8 @@ export interface TransactionResult {
   status: string
   /** Number of retry attempts made */
   attempts?: number
+  /** Transaction ID (for webhook correlation) */
+  txId?: string
 }
 
 /**
@@ -51,6 +54,16 @@ export interface TransactionOptions {
   
   /** Called when each device joins during signing */
   onDeviceJoined?: (deviceId: string, totalJoined: number, required: number) => void | Promise<void>
+
+  // Webhook options for real-time notifications
+  /** Webhook URL for real-time notifications (POST requests) */
+  webhookUrl?: string
+  
+  /** Unique transaction ID (auto-generated if not provided) */
+  txId?: string
+  
+  /** Which webhook events to send (default: all) */
+  webhookEvents?: WebhookEvent[]
 }
 
 /**
@@ -75,6 +88,17 @@ export async function initiateTransaction(
     onProgress,
   } = options
 
+  // Generate or use provided txId for webhook correlation
+  const txId = options.txId || generateTxId()
+  const optionsWithTxId = { ...options, txId }
+  
+  // Create webhook notifier
+  const notify = createWebhookNotifier({
+    webhookUrl: options.webhookUrl,
+    txId,
+    webhookEvents: options.webhookEvents,
+  })
+
   let attempts = 0
   let lastError: any = null
 
@@ -84,18 +108,22 @@ export async function initiateTransaction(
     if (attempts > 1) {
       onRetry?.(attempts, 'Blockhash expired, retrying with fresh transaction...')
       onProgress?.(`Retry attempt ${attempts}/${maxRetries + 1}...`)
+      
+      // Webhook: retry
+      await notify('retry', { attempt: attempts, reason: 'blockhash_expired' })
     }
 
     const result = await executeTransaction(
       toAddress,
       amountSol,
       password,
-      options
+      optionsWithTxId,
+      notify
     )
 
-    // Success - return result
+    // Success - return result with txId
     if (result.success) {
-      return { ...result, attempts }
+      return { ...result, attempts, txId }
     }
 
     // Check if it's a blockhash error that we can retry
@@ -106,16 +134,30 @@ export async function initiateTransaction(
     }
 
     // Non-retryable error or out of retries
-    return { ...result, attempts }
+    // Webhook: error
+    await notify('error', { 
+      errorCode: result.errorCode, 
+      error: result.error,
+      attempts,
+    })
+    
+    return { ...result, attempts, txId }
   }
 
   // Should not reach here, but just in case
+  await notify('error', { 
+    errorCode: 'MAX_RETRIES_EXCEEDED', 
+    error: 'Max retries exceeded',
+    attempts,
+  })
+  
   return {
     success: false,
     error: lastError || 'Max retries exceeded',
     errorCode: 'MAX_RETRIES_EXCEEDED',
     status: 'Transaction failed after multiple attempts',
     attempts,
+    txId,
   }
 }
 
@@ -126,13 +168,15 @@ async function executeTransaction(
   toAddress: string,
   amountSol: number,
   password: string,
-  options: TransactionOptions = {}
+  options: TransactionOptions = {},
+  notify: (event: WebhookEvent, data?: Record<string, any>) => Promise<void> = async () => {}
 ): Promise<TransactionResult> {
   const {
     signingTimeoutMs = 120000,
     onProgress,
     onSigningComplete,
     onDeviceJoined: onDeviceJoinedCallback,
+    txId,
   } = options
   const storage = new FileStorage(VAULT_DATA_DIR)
   
@@ -222,17 +266,42 @@ async function executeTransaction(
           displayMessage = qrResult.displayMessage + `\n\n⏱️ **Please approve within 60 seconds** to avoid blockhash expiration.`
           
           onProgress?.('QR ready - approve on mobile within 60 seconds!')
+          
+          // Webhook: QR ready
+          await notify('qr-ready', {
+            qrPayload: payload.slice(0, 100) + '...',
+            qrCodePath: qrResult.filePath,
+            toAddress,
+            amountSol,
+            fromAddress: senderAddress,
+          })
         },
         onDeviceJoined: async (deviceId: string, totalJoined: number, required: number) => {
           const elapsed = Math.floor((Date.now() - signingStartTime) / 1000)
           const remaining = Math.max(0, 60 - elapsed)
           onProgress?.(`Signing: ${totalJoined}/${required} devices (${remaining}s remaining)`)
           
+          // Webhook: device joined
+          await notify('device-joined', {
+            deviceId,
+            totalJoined,
+            required,
+            elapsedSeconds: elapsed,
+            remainingSeconds: remaining,
+          })
+          
           // Call the external callback
           await onDeviceJoinedCallback?.(deviceId, totalJoined, required)
           
           // If we hit the required threshold, notify immediately
           if (totalJoined >= required) {
+            // Webhook: signing complete
+            await notify('signing-complete', {
+              totalJoined,
+              required,
+              elapsedSeconds: elapsed,
+            })
+            
             await onSigningComplete?.()
           }
         },
@@ -249,9 +318,17 @@ async function executeTransaction(
     const signature = await Promise.race([signPromise, timeoutPromise])
     
     // Call signing complete if not already triggered by onDeviceJoined
+    await notify('signing-complete', { fromFallback: true })
     await onSigningComplete?.()
     
     onProgress?.('Broadcasting transaction...')
+    
+    // Webhook: broadcast initiated
+    await notify('broadcast', {
+      toAddress,
+      amountSol,
+      fromAddress: senderAddress,
+    })
     
     const txHash = await vault.broadcastTx({
       chain: 'Solana',
@@ -261,6 +338,15 @@ async function executeTransaction(
     
     onProgress?.('Transaction sent!')
     
+    // Webhook: success
+    await notify('success', {
+      txHash,
+      toAddress,
+      amountSol,
+      fromAddress: senderAddress,
+      explorerUrl: `https://solscan.io/tx/${txHash}`,
+    })
+    
     return {
       success: true,
       qrPayload: qrPayload || undefined,
@@ -268,6 +354,7 @@ async function executeTransaction(
       displayMessage: displayMessage || undefined,
       txHash,
       status: `Transaction sent: ${txHash}`,
+      txId,
     }
     
   } catch (error: any) {
@@ -309,6 +396,7 @@ async function executeTransaction(
  *   onProgress: (status) => console.log(status),
  *   onRetry: (attempt) => console.log(`Retry ${attempt}`),
  *   onSigningComplete: async () => console.log('Signed! Broadcasting...'),
+ *   webhookUrl: 'http://localhost:18790/webhook/tx',
  * })
  */
 export async function sendSolWithRetry(params: {
@@ -321,6 +409,10 @@ export async function sendSolWithRetry(params: {
   onRetry?: (attempt: number, reason: string) => void
   onSigningComplete?: () => void | Promise<void>
   onDeviceJoined?: (deviceId: string, totalJoined: number, required: number) => void | Promise<void>
+  // Webhook options
+  webhookUrl?: string
+  txId?: string
+  webhookEvents?: WebhookEvent[]
 }): Promise<TransactionResult> {
   return initiateTransaction(
     params.toAddress,
@@ -333,6 +425,9 @@ export async function sendSolWithRetry(params: {
       onRetry: params.onRetry,
       onSigningComplete: params.onSigningComplete,
       onDeviceJoined: params.onDeviceJoined,
+      webhookUrl: params.webhookUrl,
+      txId: params.txId,
+      webhookEvents: params.webhookEvents,
     }
   )
 }

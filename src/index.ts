@@ -37,3 +37,13 @@ export {
   InvalidPasswordError,
   InsufficientBalanceError,
 } from './errors.js'
+
+// Webhook utilities for real-time notifications
+export {
+  notifyWebhook,
+  createWebhookNotifier,
+  generateTxId,
+  type WebhookPayload,
+  type WebhookEvent,
+  type WebhookOptions,
+} from './webhook.js'

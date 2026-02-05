@@ -151,6 +151,66 @@ When helping users, remind them:
 - Use `sendSolWithRetry()` which handles retries automatically
 - Consider using durable nonces for very slow signing scenarios
 
+## Webhooks (Real-time Notifications)
+
+For agents that need immediate notifications (e.g., to send Telegram messages), the skill supports webhooks.
+
+**Enable webhooks:**
+```javascript
+await initiateTransaction(toAddress, amount, password, {
+  webhookUrl: 'http://localhost:18790/webhook/tx',
+  txId: 'tx-' + Date.now(),  // Optional, auto-generated if not provided
+  webhookEvents: ['signing-complete', 'success'],  // Optional filter
+})
+```
+
+**Webhook events:**
+
+| Event | When | Data |
+|-------|------|------|
+| `qr-ready` | QR code generated | `{ qrPayload, toAddress, amountSol }` |
+| `device-joined` | Device joins signing | `{ deviceId, totalJoined, required }` |
+| `signing-complete` | All devices signed | `{ totalJoined, elapsedSeconds }` |
+| `broadcast` | Transaction broadcasting | `{ toAddress, amountSol }` |
+| `success` | Transaction confirmed | `{ txHash, explorerUrl }` |
+| `error` | An error occurred | `{ errorCode, error }` |
+| `retry` | Retrying (blockhash expired) | `{ attempt, reason }` |
+
+**Webhook payload format:**
+```json
+{
+  "event": "success",
+  "txId": "tx-1706789123456-a1b2c3",
+  "timestamp": 1706789123456,
+  "data": {
+    "txHash": "5xYz...",
+    "toAddress": "abc...",
+    "amountSol": 0.5,
+    "explorerUrl": "https://solscan.io/tx/5xYz..."
+  }
+}
+```
+
+**Example webhook server (for agents):**
+```javascript
+import { createServer } from 'http'
+
+createServer(async (req, res) => {
+  if (req.url === '/webhook/tx') {
+    const payload = await readBody(req)
+    
+    if (payload.event === 'signing-complete') {
+      await sendMessage('✅ You signed! Broadcasting...')
+    }
+    if (payload.event === 'success') {
+      await sendMessage(`🎉 Sent! TX: ${payload.data.txHash}`)
+    }
+    
+    res.end('ok')
+  }
+}).listen(18790)
+```
+
 ## Example Interactions
 
 **Creating a wallet:**
